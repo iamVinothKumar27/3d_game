@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tango 3D</title>
+  <style>
+    :root{
+      --bg1:#0b0b15;--bg2:#1a1a2e;--accent:#e63946;--accent2:#ffb703;--text:#f1f1f1;
+    }
+    html,body{height:100%;margin:0}
+    body{
+      background: radial-gradient(1200px 600px at 70% 20%, #1e1633 0%, var(--bg1) 50%),
+                  radial-gradient(800px 400px at 20% 80%, #0f1a2b 0%, var(--bg2) 60%);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, Helvetica, Arial, sans-serif; color:var(--text);
+      overflow:hidden;
+    }
+    #hud{
+      position:fixed; inset:12px auto auto 12px; z-index:10; user-select:none;
+      background: rgba(0,0,0,.35); backdrop-filter: blur(8px); padding:12px 14px; border-radius:14px;
+      box-shadow: 0 6px 24px rgba(0,0,0,.4);
+    }
+    #hud .row{display:flex;gap:12px;align-items:center}
+    .pill{padding:6px 10px; border-radius:999px; background:rgba(255,255,255,.08);}
+    #overlay{position:fixed; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; z-index:12;
+      background: radial-gradient(1200px 600px at 50% 50%, rgba(230,57,70,.12), rgba(0,0,0,.65));
+    }
+    #overlay.hidden{display:none}
+    h1{margin:0; letter-spacing:.5px; font-weight:800; font-size:clamp(28px,4vw,42px)}
+    .sub{opacity:.9; max-width:720px; text-align:center; line-height:1.5}
+    button{
+      font:600 16px/1.2 inherit; color:#101010; background:linear-gradient(180deg,#ffd166,#ffb703);
+      border:none; padding:12px 18px; border-radius:14px; cursor:pointer; box-shadow:0 10px 24px rgba(255,183,3,.35);
+    }
+    button.secondary{background:linear-gradient(180deg,#ff7b8a,#e63946); color:white; box-shadow:0 10px 24px rgba(230,57,70,.35)}
+
+    /* Bottom right instructions */
+    #keys{position:fixed; right:12px; bottom:12px; z-index:10; background:rgba(0,0,0,.35); padding:10px 12px; border-radius:12px}
+    kbd{background:#111; padding:4px 7px; border-radius:6px; border:1px solid #333; box-shadow: inset 0 -2px 0 rgba(255,255,255,.05);}
+
+    /* Canvas placeholder size */
+    #game{position:fixed; inset:0}
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="row">
+      <div class="pill">Score: <span id="score">0</span></div>
+      <div class="pill">Combo: <span id="combo">1x</span></div>
+      <div class="pill">Roses: <span id="roses">0</span>/10</div>
+      <div class="pill">Beat: <span id="beat">♪</span></div>
+    </div>
+  </div>
+
+  <div id="keys">
+    <div style="opacity:.9">Move <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · Jump <kbd>Space</kbd> · Sprint <kbd>Shift</kbd></div>
+  </div>
+
+  <div id="overlay">
+    <h1>💃 Tango 3D</h1>
+    <div class="sub">Glide across the dance floor, collect 10 roses, and stay in the spotlight to build your combo. Avoid the black blocks—one bump drops your combo!<br/><br/>Tip: Time your steps with the beat (every 0.8s) for bonus score.</div>
+    <div style="display:flex; gap:12px">
+      <button id="startBtn">Start Dancing</button>
+      <button class="secondary" id="practiceBtn">Practice (No Obstacles)</button>
+    </div>
+  </div>
+
+  <canvas id="game"></canvas>
+
+  <script type="module">
+    import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+    // ——— Core setup
+    const canvas = document.getElementById('game');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x0b0b15, 20, 80);
+
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 200);
+    camera.position.set(0, 6.5, 11);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+    const dir = new THREE.DirectionalLight(0xffffff, 1.1);
+    dir.position.set(5, 10, 5);
+    scene.add(ambient, dir);
+
+    // ——— Dance floor (checker tiles that pulse on beat)
+    const floorGroup = new THREE.Group();
+    const TILE = 2, HALF = 7; // floor size ~ 14x14
+    for(let x=-HALF; x<=HALF; x++){
+      for(let z=-HALF; z<=HALF; z++){
+        const geo = new THREE.BoxGeometry(TILE, 0.2, TILE);
+        const odd = (x+z) & 1;
+        const mat = new THREE.MeshStandardMaterial({ color: odd?0x1f2940:0x121826, metalness:0.1, roughness:0.8 });
+        const tile = new THREE.Mesh(geo, mat); tile.position.set(x*TILE, -0.1, z*TILE);
+        tile.userData.base = mat.color.getHex();
+        floorGroup.add(tile);
+      }
+    }
+    scene.add(floorGroup);
+
+    // ——— Player (dancer capsule made from cylinder + spheres)
+    const player = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({ color:0xe63946, metalness:0.2, roughness:0.6 });
+    const skirtMat = new THREE.MeshStandardMaterial({ color:0x000000, metalness:0.2, roughness:0.8 });
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.5,0.5,1.6,24), bodyMat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.45, 24, 16), bodyMat); head.position.y = 1.15;
+    const skirt = new THREE.Mesh(new THREE.ConeGeometry(0.9, 0.8, 24), skirtMat); skirt.position.y = -0.6;
+    player.add(cyl, head, skirt); player.position.y = 0.2;
+    scene.add(player);
+
+    // Shadow/spotlight (the tango spotlight moves and you should stay in it)
+    const spotLight = new THREE.SpotLight(0xffb703, 2, 25, Math.PI/6, 0.4, 1);
+    spotLight.position.set(0, 12, 0); spotLight.target = player; scene.add(spotLight, spotLight.target);
+
+    // ——— Collectibles (roses) & obstacles (blocks)
+    const roseGeo = new THREE.IcosahedronGeometry(0.3, 0);
+    const roseMat = new THREE.MeshStandardMaterial({ color:0xff2d55, emissive:0x6b1120, emissiveIntensity:.5 });
+    const roses = [];
+    const blocks = [];
+
+    function spawnRose(){
+      const rose = new THREE.Mesh(roseGeo, roseMat);
+      const range = HALF*TILE-2;
+      rose.position.set(rand(-range, range), 0.25, rand(-range, range));
+      scene.add(rose); roses.push(rose);
+    }
+    function spawnBlock(){
+      const geo = new THREE.BoxGeometry(rand(1.2,2.4), rand(0.6,1.2), rand(1.2,2.4));
+      const mat = new THREE.MeshStandardMaterial({ color:0x0b0b15, metalness:0.1, roughness:0.9 });
+      const block = new THREE.Mesh(geo, mat);
+      const range = HALF*TILE-2;
+      block.position.set(rand(-range, range), geo.parameters.height/2 - 0.1, rand(-range, range));
+      scene.add(block); blocks.push(block);
+    }
+
+    // ——— Input & movement
+    const keys = new Set();
+    window.addEventListener('keydown', e=> keys.add(e.code));
+    window.addEventListener('keyup',   e=> keys.delete(e.code));
+
+    let vel = new THREE.Vector3();
+    let onGround = true;
+    const SPEED = 4.5; const SPRINT = 7.5; const JUMP = 6.0; const GRAV = 16;
+
+    // ——— Game state
+    let score=0, combo=1, roseCount=0, running=false, practice=false;
+    const scoreEl = document.getElementById('score');
+    const comboEl = document.getElementById('combo');
+    const rosesEl = document.getElementById('roses');
+    const beatEl = document.getElementById('beat');
+    const overlay = document.getElementById('overlay');
+
+    // Beat system: every 0.8s (75 BPM) tiles pulse + bonus if moving on beat
+    const BEAT = 0.8; let beatTimer = 0; let beatFlash = 0;
+
+    function resetGame(){
+      // clear old
+      [...roses, ...blocks].forEach(o=> scene.remove(o));
+      roses.length = 0; blocks.length = 0;
+      score=0; combo=1; roseCount=0; vel.set(0,0,0); player.position.set(0,0.2,0);
+      spotLight.position.set(0,12,0);
+      for(let i=0;i<10;i++) spawnRose();
+      if(!practice){ for(let i=0;i<12;i++) spawnBlock(); }
+      updateHUD();
+    }
+
+    function updateHUD(){
+      scoreEl.textContent = Math.floor(score);
+      comboEl.textContent = combo+"x";
+      rosesEl.textContent = roseCount;
+    }
+
+    // ——— Resize
+    function onResize(){
+      const w = window.innerWidth, h = window.innerHeight;
+      renderer.setSize(w,h,false);
+      camera.aspect = w/h; camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', onResize); onResize();
+
+    // ——— Simple AABB collision
+    function hit(a, b){
+      a.updateWorldMatrix(true,false); b.updateWorldMatrix(true,false);
+      const ab = new THREE.Box3().setFromObject(a);
+      const bb = new THREE.Box3().setFromObject(b);
+      return ab.intersectsBox(bb);
+    }
+
+    function clamp(v, min, max){ return Math.max(min, Math.min(max, v)); }
+    function rand(min, max){ return Math.random()*(max-min)+min; }
+
+    // ——— Camera follow
+    function followCamera(){
+      const target = new THREE.Vector3(player.position.x, player.position.y + 3.2, player.position.z + 8.5);
+      camera.position.lerp(target, 0.08);
+      camera.lookAt(player.position.x, player.position.y+1, player.position.z);
+    }
+
+    // ——— Spotlight drift (dance partner pulls you around)
+    let spotPhase = 0;
+    function updateSpotlight(dt){
+      spotPhase += dt * 0.6; // slow orbit
+      const r = 6.5;
+      const sx = Math.cos(spotPhase)*r;
+      const sz = Math.sin(spotPhase)*r;
+      spotLight.position.x = THREE.MathUtils.lerp(spotLight.position.x, sx, 0.5*dt);
+      spotLight.position.z = THREE.MathUtils.lerp(spotLight.position.z, sz, 0.5*dt);
+    }
+
+    // ——— Beat visuals
+    function pulseTiles(strength){
+      floorGroup.children.forEach((tile,i)=>{
+        const base = tile.userData.base;
+        const c = new THREE.Color(base);
+        const mix = new THREE.Color(0xffb703);
+        c.lerp(mix, strength);
+        tile.material.color.set(c.getHex());
+      });
+    }
+
+    // ——— Main loop
+    let last = performance.now()/1000;
+    function loop(){
+      const now = performance.now()/1000; const dt = Math.min(0.03, now - last); last = now;
+
+      if(running){
+        // Gravity
+        vel.y -= GRAV * dt; player.position.y += vel.y * dt;
+        if(player.position.y < 0.2){ player.position.y = 0.2; vel.y = 0; onGround = true; }
+
+        // Input
+        const forward = (keys.has('KeyW')?1:0) - (keys.has('KeyS')?1:0);
+        const right   = (keys.has('KeyD')?1:0) - (keys.has('KeyA')?1:0);
+        const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+        const spd = (sprint?SPRINT:SPEED) * (keys.has('Space')?0.9:1);
+        const dir = new THREE.Vector3(right,0,-forward).normalize().multiplyScalar(spd*dt);
+        player.position.add(dir);
+
+        // Boundaries (keep within dance floor)
+        const limit = HALF*TILE-1.2;
+        player.position.x = clamp(player.position.x, -limit, limit);
+        player.position.z = clamp(player.position.z, -limit, limit);
+
+        // Jump
+        if(onGround && keys.has('Space')){ onGround=false; vel.y = JUMP; }
+
+        // Roses collection
+        for(let i=roses.length-1; i>=0; i--){
+          const r = roses[i]; r.rotation.y += dt*2;
+          if(hit(player, r)){
+            scene.remove(r); roses.splice(i,1);
+            roseCount++; score += 100 * combo; combo = Math.min(combo+1, 10);
+            updateHUD();
+          }
+        }
+
+        // Obstacles hit
+        if(!practice){
+          for(const b of blocks){ if(hit(player,b)){ combo = 1; updateHUD(); break; } }
+        }
+
+        // Beat update
+        beatTimer += dt; if(beatTimer >= BEAT){ beatTimer -= BEAT; beatFlash = 1; beatEl.textContent = '♪';
+          // If moving on beat → bonus
+          if(forward||right){ score += 5*combo; updateHUD(); }
+        } else { beatEl.textContent = '·'; }
+        beatFlash = Math.max(0, beatFlash - dt*2.5);
+        pulseTiles(beatFlash*0.45);
+
+        // Spotlight drift
+        updateSpotlight(dt);
+
+        // Win condition
+        if(roseCount >= 10){ running=false; 
+          overlay.classList.remove('hidden');
+          overlay.querySelector('h1').textContent = '✨ Bravo!';
+          overlay.querySelector('.sub').innerHTML = `You collected 10 roses with a score of <b>${Math.floor(score)}</b>.\n<br/>Press Start to dance again!`;
+        }
+
+        followCamera();
+      }
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(loop);
+    }
+    loop();
+
+    // ——— UI
+    document.getElementById('startBtn').onclick = ()=>{ practice=false; start(); };
+    document.getElementById('practiceBtn').onclick = ()=>{ practice=true; start(); };
+
+    function start(){
+      overlay.classList.add('hidden'); running=true; resetGame();
+    }
+
+  </script>
+</body>
+</html>
